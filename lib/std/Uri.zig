@@ -185,10 +185,10 @@ pub fn parseAfterScheme(scheme: []const u8, text: []const u8) ParseError!Uri {
     if (std.mem.startsWith(u8, text, "//")) a: {
         i = std.mem.findAnyPos(u8, text, 2, &authority_sep) orelse text.len;
         const authority = text[2..i];
-        if (authority.len == 0) {
-            if (!std.mem.startsWith(u8, text[2..], "/")) return error.InvalidFormat;
-            break :a;
-        }
+        // RFC 3986 allows an empty authority: `reg-name` may be empty and
+        // `path-abempty` may be empty, so "scheme://", "scheme://?query" and
+        // "scheme://#fragment" are all valid, just like "file:///path".
+        if (authority.len == 0) break :a;
 
         var start_of_host: usize = 0;
         // Use findLast to handle unencoded @ in userinfo gracefully,
@@ -555,7 +555,36 @@ test "with port" {
 }
 
 test "should fail gracefully" {
-    try std.testing.expectError(error.InvalidFormat, parse("foobar://"));
+    try std.testing.expectError(error.InvalidFormat, parse("foobar"));
+    try std.testing.expectError(error.InvalidFormat, parse("foobar://["));
+    try std.testing.expectError(error.InvalidPort, parse("foobar://:"));
+}
+
+test "empty authority" {
+    // https://codeberg.org/ziglang/zig/issues/30916
+    const empty = try parse("calculator://");
+    try testing.expectEqualStrings("calculator", empty.scheme);
+    try testing.expectEqual(@as(?Component, null), empty.host);
+    try testing.expectEqualStrings("", empty.path.percent_encoded);
+    try testing.expectEqual(@as(?Component, null), empty.query);
+    try testing.expectEqual(@as(?Component, null), empty.fragment);
+
+    const with_query = try parse("foo://?bar=baz");
+    try testing.expectEqual(@as(?Component, null), with_query.host);
+    try testing.expectEqualStrings("", with_query.path.percent_encoded);
+    try testing.expectEqualStrings("bar=baz", with_query.query.?.percent_encoded);
+
+    const with_fragment = try parse("foo://#frag");
+    try testing.expectEqual(@as(?Component, null), with_fragment.host);
+    try testing.expectEqualStrings("", with_fragment.path.percent_encoded);
+    try testing.expectEqualStrings("frag", with_fragment.fragment.?.percent_encoded);
+
+    const with_both = try parse("foo://?q#f");
+    try testing.expectEqualStrings("q", with_both.query.?.percent_encoded);
+    try testing.expectEqualStrings("f", with_both.fragment.?.percent_encoded);
+
+    // Empty authority followed by an absolute path keeps working.
+    try testing.expectEqualStrings("/x", (try parse("foo:///x")).path.percent_encoded);
 }
 
 test "parse name too long" {
